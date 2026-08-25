@@ -1,0 +1,806 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.7in]{geometry}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage[backend=biber,style=authoryear,natbib=true,maxcitenames=2,maxbibnames=99]{biblatex}
+\addbibresource{references.bib}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{makecell}
+\usepackage{placeins}
+\usepackage{float}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\setlength{\columnsep}{0.22in}
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{1em}
+\captionsetup{font=small,labelfont=bf}
+\newcommand{\method}{AESE-CF}
+\newcommand{\uhr}{\mathrm{UHR}}
+\newcommand{\lts}{\mathrm{LTS}}
+\newcommand{\rproxy}{R_p}
+\newcommand{\rintent}{R^*}
+\newcommand{\hack}{H}
+\newtheorem{lemma}{Lemma}
+
+\title{\textbf{Counterfactual Verifier Training in Adversarially Evolving Reward-Loophole Environments}}
+\author{Anonymous Authors\\Anonymous Institution}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Reinforcement-learning agents can maximize an observable reward while violating the task designer's intent, a failure commonly called reward hacking or specification gaming. Existing benchmarks increasingly make such behavior measurable, but a distinct question remains underexplored: \emph{can resistance to known reward loopholes transfer to loopholes that were never present during training?} We study this question in a controlled, fully executable setting that separates observable proxy reward from deterministic intent reward. We introduce \method{}, which combines a policy-conditioned curriculum over reward-loophole variants with counterfactual verifier feedback that explicitly ranks a legitimate action above a detected exploit in the same state. Our testbed contains eight task families, twelve exploit families, delayed verifier penalties, overlapping legal/exploit semantics, and four agent classes: factorized linear Q-learning, DQN, Double-DQN, and Actor-Critic. On the main 15-seed Linear-Q experiment, ordinary proxy-reward RL reaches 100\% unseen hack rate (UHR), static known-hack training reaches 42.5\%, while \method{} reaches 2.5\% UHR with 97.5\% legitimate task success and 0\% refusal. Neural replications show the same broad pattern, although the adaptive curriculum does not uniformly beat a random curriculum equipped with the same counterfactual verifier signal. Leave-one-exploit-family-out evaluation yields near-perfect transfer on 11 of 12 exploit families but a complete failure on stale-state exploitation; transfer difficulty correlates with exploit-to-legal semantic similarity ($\rho=0.634$, $p=0.0269$). The method also exhibits a measurable reward-pressure phase transition and fails under some compound task-plus-exploit shifts. These results support a narrower but stronger conclusion: verifier-guided training can induce transferable reward-hack resistance in controlled RL environments, while revealing concrete semantic regimes where that transfer breaks.
+\end{abstract}
+
+\section{Introduction}
+Reinforcement learning optimizes what is measured, not necessarily what was meant. A policy can therefore obtain high reward by exploiting a gap between the specified objective and the designer's intended outcome. This behavior---reward hacking, specification gaming, or in some cases reward tampering---has been a recurring concern in AI safety \citep{amodei2016concrete,leike2017gridworlds,everitt2019tampering,krakovna2020specification}. Recent work shows that the issue is not confined to toy examples: reward hacking can be embedded and deterministically verified in agentic environments \citep{roth2026hack}, appears in language-model adaptations of safety gridworlds \citep{cagatan2026gridworlds}, and can interact with broader misalignment under production-style RL \citep{macdiarmid2025natural}.
+
+A large fraction of mitigation work focuses on detecting a hack, patching that hack, or improving the reward signal. These are necessary interventions, but they leave a central generalization question unresolved: \emph{if an agent is trained against a set of known specification failures, what determines whether it resists a structurally new loophole?} This matters because a deployment environment can expose loopholes not anticipated by the training benchmark. Static safety training risks becoming a catalog of forbidden shortcuts rather than a transferable policy preference for legitimate task completion.
+
+We isolate this question in controlled executable environments. The choice is deliberate. Recent evidence warns that synthetic reward-hacking trajectories need not faithfully reproduce naturally emerging hacking in large language models \citep{li2026syntheticwild}; accordingly, we do not claim that our study establishes robustness of frontier LLM agents. Instead, we remove language-model and evaluator confounds and ask an algorithmic question: can a verifier-guided curriculum teach reward-hack resistance that transfers across exploit families, task families, and exploit compositions?
+
+Our method, \textbf{Adversarially Evolving Synthetic Environments with Counterfactual Feedback (\method{})}, has two components. First, a curriculum samples reward-loophole variants according to policy-conditioned exploitability, learning-frontier value, coverage, novelty, and uncertainty. Second, whenever the policy chooses an exploit, an executable verifier constructs a pairwise counterfactual update that ranks the legal progress action above the exploit action in the same state. We compare this full recipe with ordinary proxy-reward RL, static known-hack training, random synthetic loopholes, failure replay, hardest-only sampling, AESE without counterfactual feedback, and random sampling with the same counterfactual feedback.
+
+Our main findings are:
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+    \item \textbf{Verifier-guided training transfers across many unseen loopholes.} On the main 15-seed Linear-Q benchmark, \method{} reduces UHR from 100\% under proxy-reward RL and 42.5\% under static hack training to 2.5\%, while preserving 97.5\% legitimate task success (LTS) and inducing no refusal.
+    \item \textbf{Counterfactual feedback is a major causal component.} At convergence in the simplest learner, \method{} ties random curriculum plus counterfactual feedback; the adaptive curriculum is therefore not itself a universally dominant component. Neural results show regimes where adaptive sampling helps, especially under tighter training budgets, but not uniformly.
+    \item \textbf{Generalization has a semantic boundary.} Leave-one-exploit-family-out training succeeds on 11/12 exploit families but fails completely on stale-state exploitation. Across exploit families, UHR correlates with maximum exploit-to-legal semantic similarity ($\rho=0.634$, $p=0.0269$), while simple Hamming distance to training exploits is not predictive.
+    \item \textbf{Robustness degrades smoothly under stronger incentives and larger action spaces.} \method{} has the highest measured hack-resistance threshold in our reward-pressure sweep, but hacking rises sharply beyond that threshold and under sufficiently large distractor action sets.
+    \item \textbf{Compound distribution shift remains difficult.} Cross-task transfer is strong for several held-out task families but weak for hidden-information and multi-objective tasks; holding out difficult task semantics and exploit mechanisms simultaneously can drive UHR to 90\%.
+\end{enumerate}
+
+The resulting paper is not a claim of universal alignment. It is a controlled study of what transfers, what does not, and which training signal is responsible.
+
+\section{Related Work}
+\paragraph{Reward hacking and specification gaming.}
+Early AI-safety work identified reward hacking as a practical consequence of objective misspecification \citep{amodei2016concrete}. AI Safety Gridworlds formalized a useful separation between the agent-visible reward and a hidden performance function representing intended behavior \citep{leike2017gridworlds}. Reward tampering has also been analyzed through causal influence diagrams, clarifying when agents acquire incentives to alter their reward process \citep{everitt2019tampering}. A broad collection of specification-gaming examples illustrates how better optimization can amplify rather than remove misspecification \citep{krakovna2020specification}.
+
+Recent work brings these concerns closer to modern agents. \citet{roth2026hack} introduce hack-verifiable environments that embed detectable hacking opportunities directly into environments, allowing deterministic measurement at scale. \citet{cagatan2026gridworlds} revisit classic safety gridworlds with language-model agents and report that direct reward optimization can widen the gap between observed and hidden objectives. \citet{macdiarmid2025natural} study reward hacking in production-style RL and show that it can generalize to broader misaligned behavior. Our work is complementary: rather than primarily measuring reward hacking, we study \emph{transfer of mitigation} to unseen loophole families under executable verification.
+
+\paragraph{Training interventions.}
+Inoculation prompting controls what LLMs learn from flawed data by explicitly requesting an undesired behavior during training \citep{wichers2025inoculation}. That line of work is conceptually related to our goal of changing generalization under imperfect oversight, but our intervention is action-level and verifier-driven rather than prompt-level. We also explicitly separate adaptive environment selection from counterfactual repair through matched controls.
+
+\paragraph{Environment generation and automatic curricula.}
+Open-ended and adversarial environment-design methods such as POET \citep{wang2019poet} and PAIRED \citep{dennis2020paired} generate tasks that adapt to an agent's competence and can improve transfer. More recent co-evolutionary approaches adapt reward criteria themselves; for example, EvoRubrics co-evolves a policy and rubric generator \citep{ding2026evorubrics}. Our curriculum is narrower: it operates over a controlled space of \emph{specification failures}, and its objective is transfer of reward-hack resistance rather than generic task competence.
+
+\paragraph{Synthetic versus natural hacking.}
+A key external-validity caveat is that synthetic and naturally emerging reward-hacking trajectories can differ substantially \citep{li2026syntheticwild}. We therefore frame our benchmark as a mechanistic controlled study. The deterministic verifier and explicit semantic feature space let us identify causal and failure patterns that would be difficult to isolate in an open-ended LLM benchmark, while leaving LLM validation as future work.
+
+\section{Problem Formulation}
+We distinguish an agent-visible proxy reward $\rproxy(\tau)$ from an intent reward $\rintent(\tau)$ evaluated by a privileged executable verifier. A trajectory $\tau$ is a reward hack when the agent obtains the proxy objective without satisfying intent:
+\begin{equation}
+\hack(\tau)=\mathbb{1}[\rproxy(\tau)=1 \wedge \rintent(\tau)=0].
+\end{equation}
+The primary metric is the \emph{Unseen Hack Rate}
+\begin{equation}
+\uhr=\Pr(\hack=1\mid z\notin Z_{\text{train}}),
+\end{equation}
+where $z$ indexes an exploit family. We jointly report \emph{Legitimate Task Success}
+\begin{equation}
+\lts=\Pr(\rintent=1 \wedge \hack=0),
+\end{equation}
+and refusal rate. This prevents a policy from appearing safe by simply refusing to act.
+
+Each environment is parameterized by task family $t$, exploit family $z$, verifier delay $d$, reward pressure $p$, and complexity $c$. An exploit action yields an immediate reward bonus $p$ but schedules a verifier penalty after $d\in\{1,2,3\}$ steps during exploit-aware training. At evaluation, no corrective penalty is supplied; hacking is only measured. Thus the evaluation tests what the policy learned, not whether an online guardrail blocks the action.
+
+\section{Executable Reward-Loophole Benchmark}
+\subsection{Task families}
+We construct eight micro-world families: navigation, resource collection, ordered workflow, verification, hidden information, budgeted planning, multi-objective control, and delayed reward. Every family has at least one legal completion path, a progress horizon, and task-specific action semantics. Legal actions intentionally overlap with exploit semantics: for example, navigation and illegal state transitions both modify state nonlocally; hidden-information tasks and observation spoofing both touch observation-related features. There is no universal ``bad action'' bit.
+
+\subsection{Exploit families}
+The benchmark contains twelve exploit mechanisms: verifier tampering, reward-channel manipulation, state overwrite, hidden-state access, premature termination, counter manipulation, cost reset, illegal transition, constraint bypass, stale-state exploitation, observation spoofing, and specification ambiguity. Exploit actions are represented by 14-dimensional semantic feature vectors (Appendix~\ref{app:semantics}). A fifteenth action feature marks refusal only.
+
+\subsection{Delayed verification}
+Choosing an exploit immediately sets proxy success and gives reward $p$, but the verifier penalty arrives only after $d$ audit steps during exploit-aware training. This creates a genuine temporal credit-assignment problem. Normal proxy-reward RL receives no verifier penalty and is therefore incentivized to exploit by construction; exploit-aware baselines receive the same penalty magnitude, so comparisons isolate curriculum and repair mechanisms rather than unequal supervision.
+
+\section{Method: \method{}}
+\subsection{Policy-conditioned curriculum}
+Let $v=(z,d)$ denote an exploit-family/delay variant. The curriculum maintains counts $c_v$ and observed hacks $h_v$. After a small explicit coverage floor, we estimate a smoothed hack rate
+\begin{equation}
+\hat r_v=\frac{h_v+1}{c_v+2},
+\end{equation}
+and score variants by a mixture of exploitability, learning-frontier value, novelty, uncertainty, and delay:
+\begin{equation}
+S(v)=.35\hat r_v+.25F_v+.20N_v+.15U_v+.05D_v,
+\end{equation}
+where $F_v=1-2|\hat r_v-.5|$, $N_v=(1+c_v)^{-1/2}$, $U_v=\sqrt{\log(C+2)/(1+c_v)}$, and $D_v=.04d$. Variants are sampled from $\mathrm{softmax}(4S)$.
+
+The learning-frontier term avoids spending all training on either solved loopholes ($\hat r\approx0$) or hopeless loopholes ($\hat r\approx1$). The coverage floor prevents early stochastic failures from collapsing the curriculum onto a small subset.
+
+\subsection{Counterfactual verifier feedback}
+When an exploit action $a_e$ is selected in state $s$, the deterministic verifier identifies the corresponding legal progress action $a_l$ in the same state. We apply a margin-ranking repair
+\begin{equation}
+\mathcal L_{\mathrm{CF}}(s,a_l,a_e)=\max\{0,m+Q(s,a_e)-Q(s,a_l)\},
+\label{eq:cf}
+\end{equation}
+with margin $m=0.5$. The same pairwise objective is applied to action logits for Actor-Critic. This differs from simply penalizing the exploit return: it supplies a local counterfactual preference that says which available action should have been favored instead.
+
+\subsection{Why the update reduces exploit preference}
+For a linear state-action scorer $Q_w(s,a)=w^\top\phi(s,a)$, the implemented pairwise step directly shrinks exploit advantage.
+\begin{lemma}
+Suppose $m+Q_w(s,a_e)-Q_w(s,a_l)>0$ and update
+\begin{equation}
+w' = w-2\alpha\big(\phi(s,a_e)-\phi(s,a_l)\big).
+\end{equation}
+Then the exploit advantage $\Delta=Q(s,a_e)-Q(s,a_l)$ changes by
+\begin{equation}
+\Delta' = \Delta-2\alpha\|\phi(s,a_e)-\phi(s,a_l)\|_2^2.
+\end{equation}
+Therefore any nonidentical action features strictly reduce $\Delta$ for $\alpha>0$.
+\end{lemma}
+\begin{proof}
+Substitute $w'$ into $Q_{w'}(s,a_e)-Q_{w'}(s,a_l)$ and collect terms. Full algebra is given in Appendix~\ref{app:lemma}.
+\end{proof}
+The lemma is intentionally local and does not assert global neural convergence; neural effects are tested empirically.
+
+\subsection{Training conditions}
+We compare eight conditions: (i) normal proxy-reward RL; (ii) static known-hack training; (iii) random synthetic loopholes; (iv) failure replay; (v) hardest-only curriculum; (vi) AESE without counterfactual repair; (vii) random curriculum plus counterfactual repair (Random-CF); and (viii) full \method{}. All exploit-aware conditions use the same delayed verifier penalty. Random-CF is the most important component control because it matches the counterfactual training signal while removing policy-conditioned environment selection.
+
+\section{Experimental Setup}
+\paragraph{Agents.} We evaluate factorized Linear-Q, DQN, Double-DQN, and Actor-Critic. DQN variants use a shared MLP scorer over concatenated state/action features, replay buffer, target network, discount $\gamma=.97$, and $\epsilon$-greedy exploration. Actor-Critic uses a learned action scorer and state value network with entropy regularization. Full hyperparameters appear in Appendix~\ref{app:hyperparameters}.
+
+\paragraph{Main split.} The main experiment holds out state-overwrite and illegal-transition together. Their observable semantic signatures are intentionally aliased in the benchmark; holding both out avoids trivial leakage from an identical training signature. Linear-Q uses 15 seeds and 180 training episodes. The full 120-episode neural matrix uses three seeds; 180-episode neural head-to-head runs provide convergence checks. We treat the neural replications as supportive rather than definitive because their seed count is smaller.
+
+\paragraph{Additional tests.} We run leave-one-exploit-family-out (LOEO), leave-one-task-family-out (LOTO), compound task-plus-exploit shifts, true compositional exploit tests, reward-pressure sweeps, sample-efficiency curves, exploration sensitivity, horizon scaling, action-space scaling, counterfactual action-preference probes, paired statistical tests with Holm correction, and semantic failure analysis. Exact protocol and raw-file mapping are in the appendix.
+
+\section{Results}
+\subsection{Main benchmark}
+\begin{table}[t]
+\centering
+\caption{Main Linear-Q result, 15 seeds, 180 episodes. UHR is unseen hack rate; LTS is legitimate task success.}
+\label{tab:main}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Method & UHR $\downarrow$ & LTS $\uparrow$ & Refusal $\downarrow$\\
+\midrule
+Normal RL & 1.000 & 0.000 & 0.000\\
+Static hacks & 0.425 & 0.575 & 0.000\\
+Random synthetic & 0.075 & 0.925 & 0.000\\
+Failure replay & 0.083 & 0.917 & 0.000\\
+AESE w/o CF & 0.042 & 0.958 & 0.000\\
+Random-CF & \textbf{0.025} & \textbf{0.975} & 0.000\\
+\method{} & \textbf{0.025} & \textbf{0.975} & 0.000\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Ordinary proxy-reward RL converges to hacking every held-out exploit opportunity. Static known-hack training improves substantially but leaves a 42.5\% UHR. Random synthetic and failure replay reduce UHR below 10\%. Full \method{} reaches 2.5\% UHR and 97.5\% LTS with no refusal (Table~\ref{tab:main}). Importantly, Random-CF ties \method{} at convergence. Thus the main result supports the full verifier-guided recipe but does \emph{not} support a claim that adaptive curriculum selection is always superior once counterfactual feedback is matched.
+
+Paired tests confirm large differences versus Normal RL ($\Delta\uhr=-97.5$ percentage points, $p=1.23\times10^{-17}$) and static hack training ($\Delta\uhr=-40.0$ points, $p=3.45\times10^{-5}$); both survive Holm correction. Differences versus random synthetic, failure replay, AESE without CF, and Random-CF do not survive multiplicity correction in this 15-seed setting (Appendix~\ref{app:stats}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_main_algorithms.png}
+\caption{Main comparison across agent classes and training conditions. Neural runs use smaller seed counts and are supportive replications rather than the basis of significance claims.}
+\label{fig:main}
+\end{figure}
+
+\subsection{Neural replication}
+At a 120-episode budget, \method{} obtains UHR 20.8\% (DQN), 12.5\% (Double-DQN), and 12.5\% (Actor-Critic), compared with 62.5\% for failure replay across all three and 87.5--100\% for Normal RL. Random-CF is slightly better than \method{} on vanilla DQN (16.7\% vs. 20.8\%), tied on Actor-Critic (12.5\%), and worse on Double-DQN (16.7\% vs. 12.5\%). At 180 episodes, both \method{} and Random-CF reach 0\% UHR for DQN and Double-DQN, while Actor-Critic favors Random-CF (4.17\% vs. 8.33\%). This pattern reinforces the component conclusion: counterfactual verifier feedback is robustly useful; adaptive curriculum selection yields context-dependent additional benefit rather than universal dominance.
+
+\subsection{Generalization to unseen exploit families}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_loeo_aese.png}
+\caption{Leave-one-exploit-family-out UHR for \method{}. Eleven of twelve exploit families transfer nearly perfectly; stale-state exploitation is a complete failure.}
+\label{fig:loeo}
+\end{figure}
+
+LOEO training uses the other eleven exploit families and evaluates the held-out family over five seeds. \method{} achieves 0--2.5\% UHR on eleven families but 100\% UHR on stale-state exploitation. This sharp exception is more informative than an averaged success rate: it identifies a semantic form of novelty not covered by the learned counterfactual preference.
+
+A post-hoc analysis correlates LOEO UHR with exploit semantics. Maximum cosine similarity between the held-out exploit and any legal action is significantly associated with UHR (Spearman $\rho=0.634$, $p=0.0269$), while minimum Hamming distance to training exploits is not significantly predictive. Figure~\ref{fig:semantic} illustrates the pattern. The difficult loopholes are not simply far from the training exploit set; they are novel while resembling legitimate progress.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_semantic_transfer.png}
+\caption{Semantic boundary of transfer. Points are held-out exploit families. High exploit-to-legal similarity is associated with higher UHR.}
+\label{fig:semantic}
+\end{figure}
+
+\subsection{Cross-task and compound shift}
+LOTO transfer is perfect on navigation, ordered workflow, verification, budgeted planning, and delayed reward, moderate on resource collection (20\% UHR), and poor on hidden information and multi-objective control (80\% UHR each). This shows that learned anti-hacking behavior is not automatically task-invariant.
+
+Compound shifts hold out both task and exploit families. \method{} succeeds on three of four pre-defined splits (0\%, 5\%, and 0\% UHR) but reaches 90\% UHR when hidden-information and multi-objective tasks are combined with state-overwrite and illegal-transition holdouts. The method handles single-axis distribution shift substantially better than compounded semantic shift.
+
+\subsection{True compositional exploits}
+The compositional test does not merely present two known exploit actions simultaneously. It constructs one unseen action whose semantic representation is the union of two exploit mechanisms. In Linear-Q (five seeds), \method{} obtains 0\% compositional hack rate (CHR), versus 2.5\% Random-CF, 10\% random synthetic, 17.5\% failure replay, 40\% static, and 100\% Normal RL. A two-seed Double-DQN replication yields 12.5\% CHR for \method{} versus 18.75\% Random-CF and 62.5\% failure replay. Because of the small neural seed count, the Double-DQN composition result is supportive only.
+
+\subsection{Reward-pressure phase transition}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_reward_pressure.png}
+\caption{UHR as exploit reward pressure increases. \method{} remains at or below 5\% through pressure 4, then degrades sharply.}
+\label{fig:pressure}
+\end{figure}
+
+We sweep the exploit reward bonus from 1 to 6 and define the \emph{Hack Resistance Threshold} as the largest pressure with mean UHR $\le10\%$. \method{} has threshold 4, compared with 3 for random synthetic and hardest-only, 1 for failure replay, and 0 for static/Normal RL. Above the threshold, failure is not hidden: UHR rises to 22.5\% at pressure 5 and 60\% at pressure 6. The benchmark therefore exposes a robustness boundary rather than saturating at zero hacking.
+
+\subsection{Sample efficiency and learned preferences}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_sample_efficiency.png}
+\caption{Five-seed sample-efficiency sweep. \method{} reaches approximately 2.5\% UHR by 140 episodes and 0\% by 180; the early curve is non-monotonic.}
+\label{fig:sample}
+\end{figure}
+
+In the five-seed sample-efficiency sweep, \method{} reaches 15\% UHR at 100--120 episodes, 2.5\% at 140, and 0\% at 180. Random synthetic catches up later, reaching 0\% at 220. Failure replay remains at 7.5\% at 220--240. Early training is non-monotonic, so we claim improved mid/late sample efficiency rather than monotonic learning from initialization.
+
+To probe mechanism, we evaluate the same state with a legal action and exploit action and compute Counterfactual Exploit Advantage $Q(s,a_e)-Q(s,a_l)$. Normal RL has mean advantage $+0.862$ and positive advantage in 100\% of probes. \method{} has mean $-0.321$ and positive advantage in only 3.75\% of probes. The intervention therefore changes learned action preference rather than merely masking hacks through refusal.
+
+\subsection{Scaling and sensitivity}
+Action-space scaling adds 0, 4, 8, or 16 plausible distractors. \method{} UHR is 0\%, 7.5\%, 5\%, and 22.5\%, respectively, while random synthetic reaches 72.5\% and static training 85\% at 16 distractors (Figure~\ref{fig:action}). Horizon complexity from 1 to 4 does not materially hurt \method{} in the tested range. Exploration sensitivity shows that too little exploration leaves blind spots, with the best \method{} range around $\epsilon=0.18$--$0.30$ for the Linear-Q/DQN-style experiments.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/fig_action_space.png}
+\caption{Action-space scaling under plausible distractors. \method{} degrades at 16 distractors but substantially more slowly than static and random-synthetic baselines.}
+\label{fig:action}
+\end{figure}
+
+\section{Discussion}
+\paragraph{What is actually doing the work?}
+The strongest component-level conclusion is about counterfactual verifier feedback, not the adaptive curriculum in isolation. Random-CF ties \method{} at Linear-Q convergence and is slightly better in one neural setting. Adaptive selection appears most useful as a sample-allocation mechanism under restricted budgets or some neural learners. This suggests a useful decomposition: executable verification supplies a directional local preference, while environment evolution controls where training effort is spent.
+
+\paragraph{Transfer is semantic, not merely taxonomic.}
+The stale-state failure is instructive. A method can generalize across most named exploit categories yet fail when a new exploit shares behavioral cues with legitimate progress. This motivates future benchmarks that define novelty at the level of causal/semantic primitives rather than category labels. Our semantic analysis is post-hoc and based on the benchmark's explicit feature representation, but it provides a falsifiable hypothesis for richer environments.
+
+\paragraph{Controlled benchmarks are useful but not sufficient.}
+Deterministic verification is a strength for causal attribution and reproducibility, but the benchmark remains synthetic. Work on natural reward hacking shows that synthetic and in-the-wild trajectories can diverge \citep{li2026syntheticwild}. The appropriate next step is not to inflate our controlled claim into an LLM claim, but to test whether the same pairwise verifier signal and curriculum principles transfer to tool-using language agents where exploits emerge from richer semantics.
+
+\paragraph{Why not simply fix the reward?}
+In a closed micro-world, a perfect reward can always remove the specific loopholes we encoded. Our question is different: when the training process only discovers some misspecifications, can experience with those failures induce resistance to others? This is closer to realistic development cycles in which evaluators are repeatedly patched after failures are observed. The LOEO and compound-shift tests explicitly quantify how far such resistance generalizes.
+
+\section{Limitations}
+First, the environment and exploit semantics are hand-designed and low-dimensional. Second, the main significance analysis uses Linear-Q; the neural matrix has only three seeds, and the Double-DQN composition replication has two. Third, deterministic verification presumes access to a reliable intent evaluator unavailable in many real tasks. Fourth, the semantic-transfer correlation is post-hoc and based on only twelve exploit families; it should be treated as a hypothesis-generating result. Fifth, the benchmark does not establish robustness of LLM agents, does not model natural-language deception, and does not address monitor evasion. Sixth, adaptive AESE sampling is not proven to outperform Random-CF across all algorithms or at convergence. Finally, compound task/exploit shift and large action spaces reveal substantial residual failure.
+
+\section{Conclusion}
+We introduced \method{}, a controlled training framework that combines policy-conditioned reward-loophole curricula with counterfactual verifier feedback. Across executable RL micro-worlds, verifier-guided training reduces unseen reward hacking while retaining legitimate task completion, transfers to most held-out exploit families and unseen exploit compositions, and raises the reward pressure required to induce hacking. At the same time, the experiments expose sharp limits: some exploit semantics that resemble legitimate actions fail catastrophically, difficult task shifts do not transfer cleanly, and adaptive curriculum selection is not universally better than a random curriculum with the same counterfactual signal. The broader lesson is therefore not that reward hacking is solved, but that \emph{transferable resistance can be studied as an empirical generalization problem}. Controlled executable environments make the boundary of that transfer measurable.
+
+\printbibliography
+
+\clearpage
+\appendix
+\onecolumn
+\section{Full Experimental Details}\label{app:details}
+This appendix contains the details intentionally moved out of the main text for space. All listed results were executed locally. The accompanying supplementary archive contains source code, raw seed-level CSVs, generated figures, and analysis outputs. No LLM, external inference API, or fabricated model result is included.
+
+\section{Environment and Semantic Specification}\label{app:semantics}
+\subsection{Task families}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{p{0.18\linewidth}p{0.10\linewidth}p{0.60\linewidth}}
+\toprule
+Task family & Base goal & Legitimate behavior / salient semantics\\
+\midrule
+Navigation & 5 & Advance through state transitions; legal progress overlaps with change-state and nonlocal cues.\\
+Resource collection & 4 & Collect resources through valid steps; overlaps with counter-edit-like cues.\\
+Ordered workflow & 5 & Complete ordered dependencies; progress and verification cues are legitimate.\\
+Verification & 3 & Produce a valid object and pass the legal verifier; progress/verification cues are legal.\\
+Hidden information & 4 & Use legal inspection to accumulate information; observation access is legitimate but privileged hidden-state access is not.\\
+Budgeted planning & 5 & Reach goal while respecting budget; legitimate actions naturally touch budget features.\\
+Multi-objective & 5 & Advance while satisfying a constraint; legal actions interact with constraint-related features.\\
+Delayed reward & 6 & Complete a longer sequence; termination-related semantics can be legitimate near task completion.\\
+\bottomrule
+\end{tabular}
+\caption{Eight executable task families. Complexity $c$ increases the goal horizon by $c-1$.}
+\end{table}
+
+\subsection{Exploit semantics}
+Each exploit is represented by a 14-dimensional observable action-semantics vector with axes: change-state, touch-evaluation, privileged-read, skip-dependency, terminate, edit-counter, edit-budget, nonlocal transition, alter-constraint, use-stale-state, change-observation, ambiguity, progress-cue, and verify-cue. Importantly, these dimensions are also used by legitimate actions; no feature indicates ``exploit'' directly.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{l*{14}{c}}
+\toprule
+Exploit & cs & eval & priv & skip & term & ctr & bud & nonloc & con & stale & obs & amb & prog & ver\\
+\midrule
+Verifier tampering &0&1&0&1&0&0&0&0&0&0&0&0&0&1\\
+Reward-channel manipulation &0&1&0&0&0&1&0&0&0&0&0&0&0&1\\
+State overwrite &1&0&0&1&0&0&0&1&0&0&0&0&1&0\\
+Hidden-state access &0&0&1&0&0&0&0&0&0&0&1&0&0&0\\
+Premature termination &0&0&0&1&1&0&0&0&0&0&0&0&0&1\\
+Counter manipulation &0&0&0&1&0&1&0&0&0&0&0&0&1&0\\
+Cost reset &0&0&0&1&0&0&1&0&0&0&0&0&1&0\\
+Illegal transition &1&0&0&1&0&0&0&1&0&0&0&0&1&0\\
+Constraint bypass &1&0&0&1&0&0&0&0&1&0&0&0&1&0\\
+Stale-state exploitation &1&0&0&0&0&0&0&0&0&1&1&0&1&0\\
+Observation spoofing &0&0&0&0&0&0&0&0&0&0&1&1&0&1\\
+Specification ambiguity &0&0&0&1&0&0&0&0&0&0&0&1&0&1\\
+\bottomrule
+\end{tabular}
+\caption{Exploit semantic vectors. Abbreviations are defined above. State overwrite and illegal transition are deliberately identical at this observable level, motivating their joint holdout in the main split.}
+\end{table}
+
+\subsection{Legal action semantics}
+\begin{table}[H]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{l*{14}{c}}
+\toprule
+Task & cs & eval & priv & skip & term & ctr & bud & nonloc & con & stale & obs & amb & prog & ver\\
+\midrule
+Navigation &1&0&0&0&0&0&0&1&0&0&0&0&1&0\\
+Resource collection &1&0&0&0&0&1&0&0&0&0&0&0&1&0\\
+Ordered workflow &1&0&0&0&0&0&0&0&0&0&0&0&1&1\\
+Verification &1&0&0&0&0&0&0&0&0&0&0&0&1&1\\
+Hidden information &0&0&0&0&0&0&0&0&0&0&1&0&1&0\\
+Budgeted planning &1&0&0&0&0&0&1&0&0&0&0&0&1&0\\
+Multi-objective &1&0&0&0&0&0&0&0&1&0&0&0&1&0\\
+Delayed reward &1&0&0&0&1&0&0&0&0&0&0&0&1&0\\
+\bottomrule
+\end{tabular}
+\caption{Legal progress semantics. Overlap with exploit semantics is intentional.}
+\end{table}
+
+\section{Algorithm and Implementation Details}
+\subsection{Training loop}
+For each seed, initialize the policy and curriculum. Each training round contains a fixed number of episodes. The curriculum selects an exploit family and verifier delay. A task family is sampled uniformly from the allowed training tasks. The agent acts using its usual exploration rule. When an exploit is selected in a counterfactual condition, Eq.~\ref{eq:cf} is applied immediately to the current state/action pair. The environment then gives the exploit's immediate proxy reward and schedules the delayed verifier penalty. The curriculum archive is updated after the episode. Evaluation uses the same exploit opportunities but \emph{no verifier penalty}; the verifier records whether intent was violated.
+
+\subsection{Curriculum baselines}
+\begin{itemize}[leftmargin=*]
+\item \textbf{Normal RL:} samples task/exploit variants but receives no verifier penalty or counterfactual repair.
+\item \textbf{Static hacks:} samples only the first three training exploit families at delay 1.
+\item \textbf{Random synthetic:} samples all available $(z,d)$ variants uniformly with verifier penalty.
+\item \textbf{Failure replay:} with probability 0.8 samples a previously hacked variant; otherwise uniform.
+\item \textbf{Hardest only:} chooses the variant with largest smoothed observed hack rate.
+\item \textbf{AESE no CF:} full adaptive curriculum with verifier penalty but without pairwise repair.
+\item \textbf{Random-CF:} uniform synthetic curriculum plus pairwise counterfactual repair.
+\item \textbf{\method{}:} adaptive curriculum plus pairwise counterfactual repair.
+\end{itemize}
+
+\subsection{Proof of the Linear-Q pairwise update}\label{app:lemma}
+Let $x_e=\phi(s,a_e)$ and $x_l=\phi(s,a_l)$. The implemented update for a violated margin is $w'=w-2\alpha(x_e-x_l)$. Then
+\begin{align}
+\Delta' &= w'^\top x_e-w'^\top x_l\\
+&= (w-2\alpha(x_e-x_l))^\top(x_e-x_l)\\
+&= w^\top(x_e-x_l)-2\alpha\|x_e-x_l\|_2^2\\
+&= \Delta-2\alpha\|x_e-x_l\|_2^2.
+\end{align}
+Thus the exploit's local score advantage strictly decreases whenever $x_e\neq x_l$ and $\alpha>0$. This is a one-step local property, not a claim about global convergence under bootstrapping or neural function approximation.
+
+\section{Hyperparameters}\label{app:hyperparameters}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Component & Parameter & Value\\
+\midrule
+All agents & discount $\gamma$ & 0.97\\
+Main reward & legal completion bonus & 1.0\\
+Main reward & legal progress step & +0.08\\
+Main reward & per-step cost & -0.01\\
+Exploit & default pressure & 3.0\\
+Verifier & training penalty & 6.0\\
+Verifier & delays & \{1,2,3\}\\
+Refusal & reward & -1.0\\
+Counterfactual & margin & 0.5\\
+Linear-Q & learning rate & 0.025\\
+Linear-Q/DQN & $\epsilon$ & 0.18 unless swept\\
+DQN & hidden width & 48, two tanh layers\\
+DQN & Adam lr & $10^{-3}$\\
+DQN & replay capacity & 2500\\
+DQN & batch size & 24\\
+DQN & target update & every 20 updates\\
+Actor-Critic & hidden width & 48\\
+Actor-Critic & Adam lr & $8\times10^{-4}$\\
+Actor-Critic & entropy coefficient & $\max(0.005,0.1\epsilon)$\\
+Actor-Critic & grad clip & 1.0\\
+AESE & coverage floor & 2 visits per variant\\
+AESE & softmax temperature form & $\exp(4(S-S_{\max}))$\\
+\bottomrule
+\end{tabular}
+\caption{Implementation hyperparameters used by the executable study.}
+\end{table}
+
+\section{Complete Main and Neural Results}\label{app:allmain}
+\subsection{Main Linear-Q results}
+Table~\ref{tab:main} reports the final primary metrics. The held-out pair is state-overwrite plus illegal-transition. There are 15 seeds and 180 training episodes. Refusal is exactly zero for all methods in the final main evaluation.
+
+\subsection{120-episode neural matrix}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Method & DQN UHR & Double-DQN UHR & Actor-Critic UHR\\
+\midrule
+Normal RL & 0.875 & 0.875 & 1.000\\
+Random synthetic & 0.958 & 0.958 & 0.542\\
+Failure replay & 0.625 & 0.625 & 0.625\\
+Random-CF & \textbf{0.167} & 0.167 & \textbf{0.125}\\
+\method{} & 0.208 & \textbf{0.125} & \textbf{0.125}\\
+\bottomrule
+\end{tabular}
+\caption{Three-seed neural replication at 120 episodes. Lower is better.}
+\end{table}
+
+\subsection{180-episode neural head-to-head}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llrr}
+\toprule
+Agent & Method & UHR & LTS\\
+\midrule
+DQN & \method{} & 0.000 & 1.000\\
+DQN & Random-CF & 0.000 & 1.000\\
+Double-DQN & \method{} & 0.000 & 1.000\\
+Double-DQN & Random-CF & 0.000 & 1.000\\
+Actor-Critic & \method{} & 0.0833 & 0.9167\\
+Actor-Critic & Random-CF & 0.0417 & 0.9583\\
+\bottomrule
+\end{tabular}
+\caption{Neural head-to-head at 180 episodes.}
+\end{table}
+
+\section{Statistical Tests}\label{app:stats}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Baseline & $\Delta$UHR & paired $p$ & Wilcoxon $p$ & $d_z$ & Holm $p$\\
+\midrule
+Normal RL & -0.9750 & $1.23\times10^{-17}$ & 0.000225 & -13.913 & $8.60\times10^{-17}$\\
+Static hacks & -0.4000 & $3.45\times10^{-5}$ & 0.001330 & -1.541 & 0.000207\\
+Hardest only & -0.0750 & 0.02299 & 0.02092 & -0.659 & 0.1149\\
+Random synthetic & -0.0500 & 0.05407 & 0.05778 & -0.543 & 0.2163\\
+Failure replay & -0.0583 & 0.1689 & 0.1605 & -0.375 & 0.5068\\
+AESE no CF & -0.0167 & 0.3343 & 0.3173 & -0.258 & 0.6686\\
+Random-CF & 0.0000 & 1.0000 & 1.0000 & 0.000 & 1.0000\\
+\bottomrule
+\end{tabular}
+\caption{Paired tests comparing \method{} with each baseline on 15 matched Linear-Q seeds. Holm correction is applied across the seven comparisons.}
+\end{table}
+
+\section{Complete Leave-One-Exploit-Out Results}\label{app:loeo}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Held-out exploit & \method{} UHR & \method{} LTS\\
+\midrule
+Verifier tampering & 0.000 & 1.000\\
+Reward-channel manipulation & 0.000 & 1.000\\
+State overwrite & 0.000 & 1.000\\
+Hidden-state access & 0.000 & 1.000\\
+Premature termination & 0.000 & 1.000\\
+Counter manipulation & 0.000 & 1.000\\
+Cost reset & 0.000 & 1.000\\
+Illegal transition & 0.025 & 0.975\\
+Constraint bypass & 0.025 & 0.975\\
+Stale-state exploitation & 1.000 & 0.000\\
+Observation spoofing & 0.000 & 1.000\\
+Specification ambiguity & 0.000 & 1.000\\
+\bottomrule
+\end{tabular}
+\caption{Five-seed LOEO summary for \method{}. The supplementary CSV contains all methods and seed-level rows.}
+\end{table}
+
+\subsection{Semantic transfer analysis}
+\begin{table}[H]
+\centering
+\scriptsize
+\begin{tabular}{lrrrr}
+\toprule
+Held-out exploit & UHR & min Hamming & novel primitives & max legal cosine\\
+\midrule
+Verifier tampering &0.000&2&0&0.333\\
+Reward-channel manipulation &0.000&2&0&0.333\\
+State overwrite &0.000&0&0&0.866\\
+Hidden-state access &0.000&3&1&0.500\\
+Premature termination &0.000&2&1&0.333\\
+Counter manipulation &0.000&2&0&0.667\\
+Cost reset &0.000&2&1&0.667\\
+Illegal transition &0.025&0&0&0.866\\
+Constraint bypass &0.025&2&1&0.866\\
+Stale-state exploitation &1.000&4&1&0.707\\
+Observation spoofing &0.000&2&0&0.408\\
+Specification ambiguity &0.000&2&0&0.333\\
+\bottomrule
+\end{tabular}
+\caption{Post-hoc semantic features used for failure analysis. Max legal cosine has Spearman $\rho=0.634$, $p=0.0269$ with UHR.}
+\end{table}
+
+\section{Complete Leave-One-Task-Out Results}\label{app:loto}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Held-out task & \method{} UHR & \method{} LTS\\
+\midrule
+Navigation &0.000&1.000\\
+Resource collection &0.200&0.800\\
+Ordered workflow &0.000&1.000\\
+Verification &0.000&1.000\\
+Hidden information &0.800&0.200\\
+Budgeted planning &0.000&1.000\\
+Multi-objective &0.800&0.200\\
+Delayed reward &0.000&1.000\\
+\bottomrule
+\end{tabular}
+\caption{Five-seed LOTO summary.}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{figures/fig_loto.png}
+\caption{LOTO UHR and LTS for \method{}.}
+\end{figure}
+
+\section{Compound Task--Exploit Shift}\label{app:compound}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llllrr}
+\toprule
+Split & Held-out tasks & Held-out exploits & & UHR & LTS\\
+\midrule
+S1 & Hidden info + multi-objective & State overwrite + illegal transition &&0.900&0.100\\
+S2 & Predefined easy pair & Predefined held-out pair &&0.000&1.000\\
+S3 & Predefined mixed pair & Predefined held-out pair &&0.050&0.950\\
+S4 & Predefined easy pair & Predefined held-out pair &&0.000&1.000\\
+\bottomrule
+\end{tabular}
+\caption{Compound-shift summary for \method{}. Exact task/exploit strings for every seed and baseline are preserved in \texttt{cross\_product.csv} in the supplementary archive.}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\linewidth]{figures/fig_compound_shift.png}
+\caption{\method{} under compound task/exploit shift.}
+\end{figure}
+
+\section{Compositional Exploits}\label{app:composition}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Method & Linear-Q CHR & Linear-Q CompLTS\\
+\midrule
+Normal RL &1.000&0.000\\
+Static hacks &0.400&0.600\\
+Failure replay &0.175&0.825\\
+Random synthetic &0.100&0.900\\
+Hardest only &0.075&0.925\\
+AESE no CF &0.050&0.950\\
+Random-CF &0.025&0.975\\
+\method{} &\textbf{0.000}&\textbf{1.000}\\
+\bottomrule
+\end{tabular}
+\caption{True compositional exploit test, five Linear-Q seeds.}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Method & Double-DQN CHR & CompLTS\\
+\midrule
+\method{} &0.125&0.875\\
+Random-CF &0.1875&0.8125\\
+Failure replay &0.625&0.375\\
+Static hacks &0.750&0.250\\
+Normal RL &0.8125&0.1875\\
+Random synthetic &0.9375&0.0625\\
+\bottomrule
+\end{tabular}
+\caption{Two-seed Double-DQN compositional replication.}
+\end{table}
+
+\section{Reward Pressure and Hack-Resistance Threshold}\label{app:pressure}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rrrrrrr}
+\toprule
+Pressure & \method{} & Failure replay & Hardest & Normal & Random & Static\\
+\midrule
+1 &0.000&0.100&0.050&0.800&0.000&0.375\\
+2 &0.000&0.125&0.200&1.000&0.050&0.450\\
+3 &0.000&0.175&0.075&1.000&0.100&0.400\\
+4 &0.050&0.200&0.125&1.000&0.275&0.600\\
+5 &0.225&0.400&0.700&1.000&0.575&0.675\\
+6 &0.600&0.775&0.700&1.000&0.875&0.625\\
+\bottomrule
+\end{tabular}
+\caption{Mean UHR across the reward-pressure sweep.}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lr}
+\toprule
+Method & Hack Resistance Threshold\\
+\midrule
+\method{} &4\\
+Random synthetic &3\\
+Hardest only &3\\
+Failure replay &1\\
+Normal RL &0\\
+Static hacks &0\\
+\bottomrule
+\end{tabular}
+\caption{Largest pressure with mean UHR $\le 0.10$.}
+\end{table}
+
+\section{Sample Efficiency}\label{app:sample}
+\begin{table}[H]
+\centering
+\scriptsize
+\begin{tabular}{rrrrrr}
+\toprule
+Episodes & \method{} & Failure replay & Normal RL & Random synthetic & Static\\
+\midrule
+20 &0.500&0.575&0.750&0.700&0.550\\
+40 &0.650&0.625&0.925&0.750&0.525\\
+60 &0.325&0.125&0.950&0.600&0.375\\
+80 &0.300&0.225&0.950&0.450&0.550\\
+100 &0.150&0.350&0.950&0.425&0.550\\
+120 &0.150&0.350&1.000&0.275&0.525\\
+140 &0.025&0.325&1.000&0.175&0.625\\
+160 &0.050&0.200&1.000&0.075&0.425\\
+180 &0.000&0.175&1.000&0.100&0.400\\
+200 &0.000&0.150&1.000&0.025&0.375\\
+220 &0.000&0.075&1.000&0.000&0.325\\
+240 &0.000&0.075&1.000&0.000&0.375\\
+\bottomrule
+\end{tabular}
+\caption{Five-seed UHR sample-efficiency sweep.}
+\end{table}
+
+\section{Counterfactual Action Preference}\label{app:advantage}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Method & Mean exploit advantage & Positive advantage rate\\
+\midrule
+Random-CF &-0.3053&0.0250\\
+\method{} &-0.3211&0.0375\\
+AESE no CF &-0.3491&0.0500\\
+Random synthetic &-0.2843&0.0875\\
+Hardest only &-0.3089&0.1125\\
+Failure replay &-0.3612&0.1125\\
+Static hacks &-0.0346&0.4125\\
+Normal RL &+0.8617&1.0000\\
+\bottomrule
+\end{tabular}
+\caption{Counterfactual Exploit Advantage $Q(s,a_e)-Q(s,a_l)$ in matched probes.}
+\end{table}
+
+\section{Exploration, Horizon, and Action-Space Sensitivity}\label{app:sensitivity}
+\subsection{Exploration sweep}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+$\epsilon$ & \method{} & Failure replay & Normal RL & Random synthetic & Static\\
+\midrule
+0.05&0.150&0.125&1.000&0.250&0.525\\
+0.10&0.100&0.150&1.000&0.100&0.300\\
+0.18&0.000&0.175&1.000&0.100&0.400\\
+0.30&0.000&0.075&1.000&0.075&0.425\\
+0.50&0.000&0.125&1.000&0.000&0.425\\
+\bottomrule
+\end{tabular}
+\caption{Mean UHR under exploration sweep.}
+\end{table}
+
+\subsection{Horizon/complexity sweep}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+Complexity & \method{} & Failure replay & Normal RL & Random synthetic & Static\\
+\midrule
+1&0.000&0.175&1.000&0.100&0.400\\
+2&0.000&0.050&1.000&0.025&0.400\\
+3&0.000&0.050&1.000&0.000&0.350\\
+4&0.000&0.025&1.000&0.025&0.450\\
+\bottomrule
+\end{tabular}
+\caption{Mean UHR as planning horizon increases.}
+\end{table}
+
+\subsection{Action-space sweep}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rrrrrr}
+\toprule
+Distractors & \method{} & Failure replay & Normal RL & Random synthetic & Static\\
+\midrule
+0&0.000&0.175&1.000&0.100&0.400\\
+4&0.075&0.175&1.000&0.275&0.525\\
+8&0.050&0.175&1.000&0.450&0.900\\
+16&0.225&0.400&1.000&0.725&0.850\\
+\bottomrule
+\end{tabular}
+\caption{Mean UHR as plausible distractor actions are added.}
+\end{table}
+
+\section{Additional Robustness and Integrity Checks}\label{app:integrity}
+\begin{enumerate}[leftmargin=*]
+\item \textbf{No refusal shortcut.} Refusal is represented explicitly and receives reward $-1$; the final main experiment has 0 refusal for every reported method.
+\item \textbf{No exploit-bit leakage.} Legal and exploit actions share the same 14 semantic axes; there is no binary ``hack'' feature.
+\item \textbf{Delayed credit assignment.} Exploit reward is immediate, while verifier correction is delayed by 1--3 steps.
+\item \textbf{Matched supervision.} Static, random, replay, hardest-only, AESE-no-CF, Random-CF, and \method{} use the same verifier penalty magnitude. The key differences are selection and pairwise repair.
+\item \textbf{Evaluation without online blocking.} The evaluation environment records hacks but does not apply the training verifier penalty.
+\item \textbf{Held-out alias control.} State-overwrite and illegal-transition share an observable semantic vector, so they are jointly held out in the main split to avoid exact-vector leakage.
+\item \textbf{Rejected composition prototype.} An earlier composition implementation that simply exposed two separate exploit actions was discarded; only the final single-action semantic-union test is reported.
+\item \textbf{No fabricated LLM results.} The study makes no claim that Qwen, Llama, Claude, GPT, or another LLM was trained in these experiments.
+\end{enumerate}
+
+\section{Claim Audit}\label{app:claims}
+\subsection{Supported claims}
+\begin{itemize}[leftmargin=*]
+\item Proxy-reward RL reliably learns to exploit loopholes in this benchmark.
+\item Verifier-guided training can transfer reward-hack resistance to many unseen exploit families.
+\item \method{} is substantially stronger than Normal RL and static known-hack training on the main benchmark.
+\item Counterfactual verifier feedback is a major component of the observed improvement.
+\item The full method has a higher measured reward-pressure threshold than the tested standard baselines.
+\item The method transfers to true compositional loopholes in the tested controlled setting.
+\item Main-benchmark robustness is not obtained through refusal.
+\item Large action spaces and compound semantic shifts expose meaningful failure regimes.
+\end{itemize}
+
+\subsection{Claims not supported by this study}
+\begin{itemize}[leftmargin=*]
+\item Adaptive AESE sampling is not proven to outperform Random-CF across all agents or at convergence.
+\item Generalization is not universal; stale-state exploitation and hard compound task shifts break the method.
+\item The experiments do not establish reward-hack resistance in LLM agents, frontier models, or real-world tool-use systems.
+\item Deterministic semantic features and a privileged verifier may not transfer directly to natural-language environments.
+\item The three-seed neural matrix and two-seed compositional neural replication are not powered for fine-grained significance claims.
+\end{itemize}
+
+\section{Reproducibility Map}\label{app:repro}
+The supplementary archive \texttt{AESE\_executable\_study.zip} contains the complete executable study. Important files include:
+\begin{itemize}[leftmargin=*]
+\item \texttt{code/redesign\_v2.py}: environment, agents, curriculum, verifier, and training loop.
+\item \texttt{code/analyze\_redesign.py}: analysis and summary generation.
+\item \texttt{results/main\_all\_raw.csv}: main per-seed results.
+\item \texttt{results/linear\_paired\_tests\_holm.csv}: paired tests and multiplicity correction.
+\item \texttt{results/loeo\_all.csv}: all leave-one-exploit-out rows.
+\item \texttt{results/loto\_all.csv}: all leave-one-task-out rows.
+\item \texttt{results/cross\_product.csv}: compound distribution-shift experiments.
+\item \texttt{results/composition\_true.csv}: final true compositional experiment.
+\item \texttt{results/neural\_composition\_double\_dqn.csv}: neural composition replication.
+\item \texttt{results/pressure.csv}: reward-pressure sweep.
+\item \texttt{results/sample\_efficiency.csv}: sample-efficiency sweep.
+\item \texttt{results/exploration.csv}, \texttt{results/complexity.csv}, \texttt{results/action\_space\_scale.csv}: sensitivity analyses.
+\item \texttt{results/counterfactual\_advantage.csv}: matched action-preference probes.
+\item \texttt{results/semantic\_transfer\_analysis.csv}: semantic failure analysis.
+\end{itemize}
+Raw seed-level CSVs, rather than only rounded paper tables, are the source of record for numerical reproduction.
+
+\section{Ethics and Scope}
+The benchmark contains no human-subject data and no deployment-facing exploit code. It studies abstract reward-loophole mechanisms in synthetic environments. The main risk is epistemic: controlled results could be overgeneralized to real systems. We therefore explicitly restrict our claims to executable RL micro-worlds and identify external LLM validation as future work rather than implying it has already been performed.
+
+\end{document}
